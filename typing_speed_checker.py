@@ -7,6 +7,7 @@ import asyncio
 import json
 import math
 import random
+import sys
 import threading
 import time
 import tkinter as tk
@@ -641,6 +642,15 @@ class App:
         self._start_idle_check()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        # Make sure the window actually receives keyboard focus at launch.
+        self.root.after(200, self._force_focus)
+
+    def _force_focus(self) -> None:
+        try:
+            self.root.lift()
+            self.root.focus_force()
+        except tk.TclError:
+            pass
 
     def _run_async_loop(self) -> None:
         asyncio.set_event_loop(self.loop)
@@ -903,19 +913,42 @@ class App:
         self.focus_hint.place_forget()
 
     def _focus_text(self) -> None:
-        self.text_widget.focus_set()
+        """Keep the application ready to receive keyboard input."""
+        try:
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+        self.focused = True
         self._hide_focus_hint()
-
+        self._draw_glow()
     def _bind_keys(self) -> None:
-        self.root.bind("<Key>", self._on_key)
-        self.root.bind("<Escape>", lambda e: self._restart())
+        """Bind keyboard events globally so input works across child widgets."""
+        # Global keyboard bindings
+        self.root.bind_all("<KeyPress>", self._on_key, add="+")
+        # Global shortcuts
+        self.root.bind_all(
+            "<Escape>",
+            lambda event: self._restart(),
+            add="+"
+            )
+        self.root.bind_all(
+            "<Tab>",
+            self._on_tab,
+            add="+"
+        )
+        # Clicking the typing area re-grabs focus (was defined but never bound)
+        self.root.bind_all("<Button-1>", self._on_click, add="+")
 
-        self.root.bind("<Tab>", self._on_tab)
-        self.root.bind("<Button-1>", self._on_click)
-
-    def _on_click(self, _e: Any) -> None:
-        self._focus_text()
-
+    def _on_click(self, event: Any) -> None:
+        """Restore typing readiness when the user clicks the typing area."""
+        widget = event.widget
+        if widget in (
+            self.typing_canvas,
+            self.text_widget,
+            self.content,
+            self.typing_frame,
+            ):
+            self._focus_text()
     def _on_tab(self, _e: Any) -> None:
         idx = MODES.index(self.mode)
         self._set_mode(MODES[(idx + 1) % len(MODES)])
@@ -943,11 +976,17 @@ class App:
             return "break"
         if self._is_modifier(keysym):
             return
-        if event.state & 0x4:
+        # On Windows, Tk sets bit 0x8 when NumLock is ON (not Alt), and AltGr
+        # arrives as Control+Alt. Use the correct Alt bit per platform.
+        is_windows = sys.platform.startswith("win")
+        alt_mask = 0x20000 if is_windows else 0x8
+        ctrl = bool(event.state & 0x4)
+        alt = bool(event.state & alt_mask)
+        if ctrl and not alt:
             if keysym in ("v", "V"):
                 return "break"
             return
-        if event.state & 0x8:
+        if alt and not ctrl:
             return
         if self.loading:
             return
